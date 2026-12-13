@@ -1,56 +1,36 @@
-# NordRegen 2.0.2
+# NordRegen
 
-Removes configured mechanisms and entities from one selected chunk on Paper 26.2 or Folia 26.2. Both platforms use one JAR on JDK 25.
+Remove selected redstone devices, minecarts and armor stands from one chunk on Paper or Folia without regenerating terrain.
 
-Version 2.x changes the behavior of `/regenchunk`: it cleans up a chunk; it does not regenerate terrain. There are no temporary worlds, seed-based generation or network calls.
+## Install
 
-## Commands
+1. Download [NordRegen-2.0.2.jar](https://github.com/NetGraniz/NordRegen/releases/download/v2.0.2/NordRegen-2.0.2.jar).
+2. Stop your Paper or Folia server. Put the JAR in its `plugins` folder. Remove any older NordRegen JAR.
+3. Start it to create the settings files.
 
-Stand in the problem chunk and run `/regenchunk`. Review the coordinates and deletion list in chat, then run `/regenchunk confirm` within 45 seconds while in the same chunk. You do not need to leave it.
+Built with Java 25 and the Paper 26.2 API.
 
-`/regenchunk cancel` cancels a pending selection, not a running cleanup. You may leave and return before confirming; confirmation from another chunk is refused. No command aliases are registered.
+**Back up your world first.** Cleanup permanently deletes matching blocks and entities, including their contents. Nothing drops and there is no undo.
+
+## Clean a chunk
+
+1. Stand in the chunk and run `/regenchunk`.
+2. Check the coordinates and removal list. The plugin removes working machines too.
+3. Run `/regenchunk confirm` in the same chunk within 45 seconds. To cancel before starting, run `/regenchunk cancel`.
+
+Only one cleanup can run at a time. It can take tens of seconds. Cancel cannot stop a running cleanup.
 
 ## Permissions
 
-| Permission | Allows | Default |
-| --- | --- | --- |
-| `nordregen.use` | Select, confirm or cancel a cleanup with `/regenchunk` | Operators |
+`nordregen.use` allows all three commands. Only operators have it by default.
 
-The executor also checks this permission. A command allowlist entry alone does not authorize deletion.
+## Choose what gets removed
 
-## Deletion and backups
+Edit `plugins/NordRegen/config.yml` and restart the server.
 
-Matching containers and vehicles, including their contents, are permanently deleted without drops or automatic undo. Back up the world first.
-
-Legitimate machines matching the configuration are removed too. This is an administrator-selected cleanup, not automatic lag detection. Removing a block or trapdoor beneath a player can cause a fall.
-
-Players are never deleted. A configuration that includes `PLAYER` is invalid and disables the plugin.
-
-## Configuration
-
-`config.yml` controls exact block and entity types, trapdoors, buttons, pressure plates, the confirmation window and work budgets. Restart after editing it; hot reload is unsupported.
-
-Defaults target redstone mechanisms, pistons, observers, hoppers, dispensers, droppers, trapdoors, all minecart variants and armor stands. Other terrain, chests, mobs and neighboring chunks are not targeted by the default list.
-
-Only one cleanup runs per server. Each default pass checks at most 256 blocks and 8 entity entries, with a soft 750-microsecond time budget. A full-height scan can take tens of seconds.
-
-Owning-region tick intervals over 150 ms skip a pass without catch-up. Blocks use `RegionScheduler`; entity removals use `EntityScheduler` and recheck the entity's current chunk. Pending entity callbacks are capped at 32. The plugin does not force chunk generation.
-
-Block replacement suppresses neighbor physics and item drops. Lighting and later game processing still have costs.
-
-## Limits
-
-The one-time `Chunk.getEntities()` enumeration is not time-sliced. A pathological chunk can still stall during enumeration; the pass budget is not a hard no-freeze guarantee or evidence of 1000-player capacity.
-
-Entities entering after the snapshot and blocks placed behind the scan cursor may survive. Repeat the selection and confirmation if another cleanup is needed.
-
-Disable or shutdown interrupts remaining work without restoring anything already removed. Use a stopped-server upgrade, not hot loading or unloading.
-
-## Build
-
-See [BUILDING.md](BUILDING.md).
-
-Install only the release JAR and keep production configuration and worlds private. Existing `regenchunk` command allowlists remain valid. Do not keep a 1.x regeneration JAR alongside 2.x.
+- Check `blocks` and `entities` before use. Defaults include hoppers, dispensers, droppers, pistons, minecarts and armor stands. Never add `PLAYER` or the plugin will disable itself.
+- Trapdoors, buttons and pressure plates are included separately. Set `include-trapdoors`, `include-buttons` or `include-pressure-plates` to `false` to keep them.
+- Change `confirmation-seconds` if you need more time to review the list.
 
 ## License
 
