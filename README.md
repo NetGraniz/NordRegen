@@ -8,7 +8,7 @@ Remove selected redstone devices, minecarts and armor stands from one chunk on P
 2. Stop your Paper or Folia server. Put the JAR in its `plugins` folder. Remove any older NordRegen JAR.
 3. Start it to create the settings files.
 
-Built with Java 25 and the Paper 26.2 API.
+Supports Minecraft 26.3. Built with Java 25.
 
 **Back up your world first.** Cleanup permanently deletes matching blocks and entities, including their contents. Nothing drops and there is no undo.
 
