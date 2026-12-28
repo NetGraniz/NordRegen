@@ -5,11 +5,19 @@ import org.bukkit.entity.EntityType;
 import java.util.*;
 import java.util.function.Predicate;
 
-record CleanupSettings(Set<Material> blocks,Set<EntityType> entities,int blockChecks,int entityChecks,long budgetNanos,int confirmSeconds) {
+record CleanupSettings(Set<Material> blocks,Set<EntityType> entities,int blockChecks,int entityChecks,long budgetNanos,int confirmSeconds,int radius) {
     static CleanupSettings read(ConfigurationSection config) {
         return read(config,Material::isBlock);
     }
     static CleanupSettings read(ConfigurationSection config,Predicate<Material> isBlock) {
+        Set<Material> blocks = readBlocks(config, isBlock);
+        Set<EntityType> entities = readEntities(config);
+        return new CleanupSettings(Set.copyOf(blocks),Set.copyOf(entities),integer(config,"block-checks-per-tick",1,4096),
+            integer(config,"entity-checks-per-tick",1,32),integer(config,"budget-microseconds",100,2000)*1000L,integer(config,"confirmation-seconds",5,120),
+            config.contains("radius-chunks") ? integer(config,"radius-chunks",0,4) : 2);
+    }
+
+    private static Set<Material> readBlocks(ConfigurationSection config, Predicate<Material> isBlock) {
         Set<Material> blocks=EnumSet.noneOf(Material.class);
         for(String name:names(config,"blocks")) {
             Material type;
@@ -22,6 +30,10 @@ record CleanupSettings(Set<Material> blocks,Set<EntityType> entities,int blockCh
             if(!(config.get(key) instanceof Boolean value)) throw new IllegalArgumentException("Expected boolean: "+key);
             if(value) for(Material material:Material.values()) if(material.name().endsWith("_"+suffix) && isBlock.test(material)) blocks.add(material);
         }
+        return blocks;
+    }
+
+    private static Set<EntityType> readEntities(ConfigurationSection config) {
         Set<EntityType> entities=EnumSet.noneOf(EntityType.class);
         for(String name:names(config,"entities")) {
             EntityType type;
@@ -29,9 +41,9 @@ record CleanupSettings(Set<Material> blocks,Set<EntityType> entities,int blockCh
             if(type==EntityType.PLAYER || type==EntityType.UNKNOWN) throw new IllegalArgumentException("Forbidden entity: "+name);
             entities.add(type);
         }
-        return new CleanupSettings(Set.copyOf(blocks),Set.copyOf(entities),integer(config,"block-checks-per-tick",1,4096),
-            integer(config,"entity-checks-per-tick",1,32),integer(config,"budget-microseconds",100,2000)*1000L,integer(config,"confirmation-seconds",5,120));
+        return entities;
     }
+
     private static List<String> names(ConfigurationSection config,String key) {
         if(!(config.get(key) instanceof List<?> list)) throw new IllegalArgumentException("Expected list: "+key);
         List<String> result=new ArrayList<>();

@@ -1,6 +1,7 @@
 package dev.nordfjell.regen;
 
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import net.kyori.adventure.text.Component;
 import org.bukkit.*;
 import org.bukkit.command.*;
 import org.bukkit.entity.*;
@@ -31,133 +32,266 @@ public final class NordRegenPlugin extends JavaPlugin implements Listener {
         regenCommand.setTabCompleter((sender,command,alias,args) -> args.length == 1
             ? List.of("confirm","cancel").stream().filter(s -> s.startsWith(args[0].toLowerCase(Locale.ROOT))).toList() : List.of());
         getServer().getPluginManager().registerEvents(this,this);
-        getLogger().info("Paced chunk cleanup enabled; no terrain generation.");
+        Bukkit.getGlobalRegionScheduler().runAtFixedRate(this, ignored -> checkTimeout(), 20, 20);
+        getLogger().info("Cleanup radius in chunks: " + settings.radius());
     }
     @Override public void onDisable() {
         selections.clear();
-        Job job = active.getAndSet(null);
-        if (job != null) {
-            job.cancelled.set(true);
-            if (job.task != null) job.task.cancel();
-            getLogger().warning("Cleanup interrupted; removed objects are not restored.");
-        }
-        // Server shutdown removes plugin tickets. Do not access foreign chunks here.
+        Job job = active.get();
+        if (job != null) job.finish("Interrupted by shutdown.");
     }
-    @EventHandler public void quit(PlayerQuitEvent event) { selections.remove(event.getPlayer().getUniqueId()); }
+
+    @EventHandler public void quit(PlayerQuitEvent event) {
+        selections.remove(event.getPlayer().getUniqueId());
+    }
+
+    private void checkTimeout() {
+        Job job = active.get();
+        if (job != null && job.tracker.stalled(System.nanoTime())) job.finish("Stopped after 30s without progress.");
+    }
+
     private boolean command(CommandSender sender, String label, String[] args) {
-        if (!sender.hasPermission("nordregen.use")) { sender.sendMessage("You do not have permission."); return true; }
-        if (!(sender instanceof Player player)) { sender.sendMessage("Only players can select a chunk."); return true; }
-        if (!Bukkit.isOwnedByCurrentRegion(player)) return true;
-        if (args.length == 1 && args[0].equalsIgnoreCase("cancel")) {
-            player.sendMessage(selections.remove(player.getUniqueId()) != null ? "Pending cleanup cancelled."
-                : "No pending selection. Running cleanup cannot be undone."); return true;
+        if (!sender.hasPermission("nordregen.use")) {
+            sender.sendMessage("You do not have permission.");
+        } else if (!(sender instanceof Player player)) {
+            sender.sendMessage("Only players can select an area.");
+        } else if (Bukkit.isOwnedByCurrentRegion(player)) {
+            if (args.length == 0) select(player, label);
+            else if (args.length == 1 && args[0].equalsIgnoreCase("cancel")) cancel(player);
+            else if (args.length == 1 && args[0].equalsIgnoreCase("confirm")) confirm(player);
+            else player.sendMessage("Usage: /" + label + " [confirm|cancel]");
         }
-        if (args.length == 0) {
-            if (active.get() != null) { player.sendMessage("Another cleanup is running."); return true; }
-            long now = System.nanoTime();
-            selections.entrySet().removeIf(e -> now-e.getValue().expires() >= 0);
-            if (selections.size() >= 256 && !selections.containsKey(player.getUniqueId())) {
-                player.sendMessage("Too many selections; try later."); return true;
-            }
-            Location at = player.getLocation();
-            int x = at.getBlockX() >> 4, z = at.getBlockZ() >> 4;
-            selections.put(player.getUniqueId(),new Selection(player.getWorld().getUID(),x,z,now+settings.confirmSeconds()*1_000_000_000L));
-            player.sendMessage("Selected chunk " + x + ", " + z + " in " + player.getWorld().getName() + ".");
-            player.sendMessage("WARNING: matching mechanisms/entities AND their contents will be permanently deleted without drops or automatic undo. You may fall if a block beneath you is removed.");
-            player.sendMessage("Blocks: " + settings.blocks().stream().map(Enum::name).sorted().toList());
-            player.sendMessage("Entities: " + settings.entities().stream().map(Enum::name).sorted().toList());
-            player.sendMessage("Stay in this chunk and use /"+label+" confirm within "+settings.confirmSeconds()+" seconds."); return true;
-        }
-        if (args.length != 1 || !args[0].equalsIgnoreCase("confirm")) {
-            player.sendMessage("Usage: /"+label+" [confirm|cancel]"); return true;
-        }
-        Selection selection = selections.remove(player.getUniqueId());
-        if (selection == null || System.nanoTime()-selection.expires() >= 0) {
-            player.sendMessage("Selection missing or expired. Select again."); return true;
-        }
-        Location at = player.getLocation();
-        if (!selection.world().equals(player.getWorld().getUID()) || (at.getBlockX()>>4)!=selection.x() || (at.getBlockZ()>>4)!=selection.z()) {
-            player.sendMessage("Stand in the originally selected chunk and select again."); return true;
-        }
-        Job job = new Job(player.getUniqueId(),player.getWorld(),selection.x(),selection.z());
-        if (!active.compareAndSet(null,job)) { player.sendMessage("Another cleanup is running."); return true; }
-        player.sendMessage("Chunk cleanup started. Terrain will NOT be regenerated.");
-        getLogger().info("Cleanup requested by "+player.getUniqueId()+" in "+selection.world()+" chunk "+selection.x()+","+selection.z());
-        try { job.task = Bukkit.getRegionScheduler().runAtFixedRate(this,job.world,job.x,job.z,ignored -> job.tick(),1,1); }
-        catch (RuntimeException e) { active.compareAndSet(job,null); throw e; }
         return true;
     }
-    private void notifyOwner(UUID id,String message) {
+
+    private void cancel(Player player) {
+        UUID id = player.getUniqueId();
+        boolean pending = selections.remove(id) != null;
+        Job job = active.get();
+        if (job != null && job.owner.equals(id)) {
+            job.finish("Cancelled.");
+        } else {
+            player.sendMessage(pending ? "Pending cleanup cancelled." : "No cleanup of yours to cancel.");
+        }
+    }
+
+    private void select(Player player, String label) {
+        if (active.get() != null) {
+            player.sendMessage("Another cleanup is running.");
+            return;
+        }
+        long now = System.nanoTime();
+        selections.entrySet().removeIf(e -> now - e.getValue().expires() >= 0);
+        if (selections.size() >= 256 && !selections.containsKey(player.getUniqueId())) {
+            player.sendMessage("Too many selections; try later.");
+            return;
+        }
+        Location at = player.getLocation();
+        int x = at.getBlockX() >> 4, z = at.getBlockZ() >> 4;
+        selections.put(player.getUniqueId(), new Selection(player.getWorld().getUID(), x, z,
+            now + settings.confirmSeconds() * 1_000_000_000L));
+        int count = CleanupArea.circle(x, z, settings.radius()).size();
+        Component details = Component.text("Blocks: " + settings.blocks().stream().map(Enum::name).sorted().toList()
+            + "\nEntities: " + settings.entities().stream().map(Enum::name).sorted().toList());
+        player.sendMessage(Component.text("Center " + x + ", " + z + " in " + player.getWorld().getName()
+            + ", radius " + settings.radius() + " (" + count + " chunks, full height). Unloaded chunks skipped."
+            + " WARNING: permanent removal including contents. No drops or undo. You may fall. [Hover for list]").hoverEvent(details));
+        player.sendMessage("Stay in the center chunk and use /" + label + " confirm within "
+            + settings.confirmSeconds() + "s. /" + label + " cancel stops cleanup.");
+    }
+
+    private void confirm(Player player) {
+        Selection selection = selections.remove(player.getUniqueId());
+        if (selection == null || System.nanoTime() - selection.expires() >= 0) {
+            player.sendMessage("Selection missing or expired. Select again.");
+            return;
+        }
+        Location at = player.getLocation();
+        if (!selection.world().equals(player.getWorld().getUID())
+                || (at.getBlockX() >> 4) != selection.x() || (at.getBlockZ() >> 4) != selection.z()) {
+            player.sendMessage("Stand in the original center chunk and select again.");
+            return;
+        }
+        Job job = new Job(player.getUniqueId(), player.getWorld(), selection);
+        if (!active.compareAndSet(null, job)) {
+            player.sendMessage("Another cleanup is running.");
+            return;
+        }
+        player.sendMessage("Cleanup started. Use /regenchunk cancel to stop. Terrain will not regenerate.");
+        getLogger().info("Cleanup requested by " + job.owner + " in " + selection.world()
+            + " center " + selection.x() + "," + selection.z() + " radius " + settings.radius());
+        job.scheduleChunk();
+    }
+
+    private void notifyOwner(UUID id, String message) {
         if (!isEnabled()) return;
         Player player = Bukkit.getPlayer(id);
-        if (player!=null) player.getScheduler().execute(this,() -> { if(player.isOnline()) player.sendMessage(message); },null,1);
+        if (player != null) player.getScheduler().execute(this, () -> {
+            if (player.isOnline()) player.sendMessage(message);
+        }, null, 1);
     }
+
     private final class Job {
-        final UUID owner; final World world; final int x,z,minY,total;
-        final AtomicBoolean cancelled = new AtomicBoolean();
-        final AtomicInteger outstanding = new AtomicInteger(), removedEntities = new AtomicInteger();
-        ScheduledTask task; Chunk chunk; Entity[] entities;
-        int entityIndex,blockIndex,removedBlocks; long lastRun; volatile boolean ticket;
-        Job(UUID owner,World world,int x,int z) {
-            this.owner=owner; this.world=world; this.x=x; this.z=z;
-            minY=world.getMinHeight(); total=256*(world.getMaxHeight()-minY);
+        final UUID owner;
+        final World world;
+        final List<CleanupArea> area;
+        final int minY, total;
+        final AtomicBoolean stopped = new AtomicBoolean();
+        final AtomicInteger removedEntities = new AtomicInteger();
+        ScheduledTask task;
+        final CleanupProgress tracker = new CleanupProgress(System.nanoTime());
+        final AtomicInteger removedBlocks = new AtomicInteger();
+        int completed, skipped;
+
+
+        Job(UUID owner, World world, Selection selection) {
+            this.owner = owner;
+            this.world = world;
+            area = CleanupArea.circle(selection.x(), selection.z(), settings.radius());
+            minY = world.getMinHeight();
+            total = 256 * (world.getMaxHeight() - minY);
         }
-        void tick() {
-            if(cancelled.get()) return;
+
+        synchronized void scheduleChunk() {
+            if (stopped.get()) return;
+            CleanupArea point = area.get(completed);
+            ChunkWork work = new ChunkWork(point);
             try {
-                if(!Bukkit.isOwnedByCurrentRegion(world,x,z)) throw new IllegalStateException("Wrong region");
-                if(!world.isChunkLoaded(x,z)) { finish("Cleanup stopped: chunk unloaded; changes are not undone."); return; }
-                if(chunk==null) {
-                    chunk=world.getChunkAt(x,z); ticket=chunk.addPluginChunkTicket(NordRegenPlugin.this);
-                    entities=chunk.getEntities(); // API enumeration is not time-sliced; documented limitation
-                }
-                long now=System.nanoTime(), delay=lastRun==0?0:now-lastRun; lastRun=now;
-                if(delay>150_000_000L) return; // overloaded owning region: skip, never catch up
-                long deadline=now+settings.budgetNanos(); int checked=0;
-                while(entityIndex<entities.length && checked<settings.entityChecks() && outstanding.get()<32 && System.nanoTime()<deadline) {
-                    Entity entity=entities[entityIndex++]; checked++;
-                    if(entity instanceof Player || !settings.entities().contains(entity.getType())) continue;
-                    outstanding.incrementAndGet(); AtomicBoolean released=new AtomicBoolean();
-                    Runnable release=() -> { if(released.compareAndSet(false,true)) outstanding.decrementAndGet(); };
-                    try {
-                        if(!entity.getScheduler().execute(NordRegenPlugin.this,() -> {
-                            try {
-                                if(cancelled.get() || !entity.isValid() || entity instanceof Player) return;
-                                Location location=entity.getLocation();
-                                if(location.getWorld().getUID().equals(world.getUID()) && (location.getBlockX()>>4)==x && (location.getBlockZ()>>4)==z
-                                    && settings.entities().contains(entity.getType())) { entity.remove(); removedEntities.incrementAndGet(); }
-                            } finally { release.run(); }
-                        },release,1)) release.run();
-                    } catch(RuntimeException e) { release.run(); throw e; }
-                }
-                checked=0;
-                while(blockIndex<total && checked<settings.blockChecks() && System.nanoTime()<deadline) {
-                    int index=blockIndex++;
-                    var block=chunk.getBlock(index&15,minY+(index>>>8),(index>>>4)&15);
-                    if(settings.blocks().contains(block.getType())) {
-                        // Replacing a container can drop its contents even with physics=false.
-                        // Snapshot inventory is local to this block, not a neighboring double chest.
-                        if(block.getState(false) instanceof org.bukkit.block.Container container) {
-                            container.getSnapshotInventory().clear();
-                            if(!container.update(true,false)) throw new IllegalStateException("Could not clear container");
-                        }
-                        block.setType(Material.AIR,false); removedBlocks++;
-                    }
-                    checked++;
-                }
-                if(blockIndex==total && entityIndex==entities.length && outstanding.get()==0)
-                    finish("Chunk cleanup complete: removed "+removedBlocks+" blocks and "+removedEntities.get()+" entities.");
-            } catch(RuntimeException e) {
-                getLogger().log(Level.SEVERE,"Cleanup failed in chunk "+x+","+z,e);
-                finish("Cleanup failed. Removed objects are not restored; check logs.");
+                ScheduledTask scheduled = Bukkit.getRegionScheduler().runAtFixedRate(
+                    NordRegenPlugin.this, world, point.x(), point.z(), work::tick, 1, 1);
+                task = scheduled;
+            } catch (RuntimeException error) {
+                fail(point, error);
             }
         }
-        void finish(String message) {
-            cancelled.set(true); if(task!=null) task.cancel();
-            try { if(ticket) chunk.removePluginChunkTicket(NordRegenPlugin.this); }
-            finally {
-                active.compareAndSet(this,null);
-                getLogger().info(world.getUID()+" chunk "+x+","+z+": "+message); notifyOwner(owner,message);
+
+        synchronized void advance(ScheduledTask current, boolean unloaded) {
+            current.cancel();
+            if (stopped.get()) return;
+            if (unloaded) skipped++;
+            completed++;
+            tracker.advance(System.nanoTime());
+            if (completed == area.size()) finish("Finished.");
+            else scheduleChunk();
+        }
+
+        synchronized void progress(int index) {
+            int percent = (int) ((completed * (long) total + index) * 100 / (area.size() * (long) total));
+            if (!stopped.get() && tracker.announce(percent)) {
+                notifyOwner(owner, "Area scan " + percent + "%, skipped " + skipped + " unloaded chunks.");
+            }
+        }
+
+        void fail(CleanupArea point, RuntimeException error) {
+            getLogger().log(Level.SEVERE, "Cleanup failed at " + point, error);
+            finish("Failed. Check logs.");
+        }
+
+        synchronized void finish(String reason) {
+            if (!stopped.compareAndSet(false, true)) return;
+            ScheduledTask current = task;
+            if (current != null) current.cancel();
+            active.compareAndSet(this, null);
+            String message = reason + " Chunks cleaned: " + (completed - skipped) + "/" + area.size()
+                + ", skipped: " + skipped + ". Removed " + removedBlocks.get() + " blocks and "
+                + removedEntities.get() + " entities. Changes are permanent.";
+            getLogger().info(world.getUID() + " center " + area.getFirst() + " " + message);
+            notifyOwner(owner, message);
+        }
+
+        private final class ChunkWork {
+            final CleanupArea point;
+            final AtomicInteger outstanding = new AtomicInteger();
+            Chunk chunk;
+            Entity[] entities;
+            int entityIndex, blockIndex;
+            long lastRun;
+
+            ChunkWork(CleanupArea point) { this.point = point; }
+
+            // Folia serializes invocations for this chunk. Only this task owns the scan cursors.
+            void tick(ScheduledTask current) {
+                if (stopped.get()) { current.cancel(); return; }
+                try {
+                    if (!Bukkit.isOwnedByCurrentRegion(world, point.x(), point.z()))
+                        throw new IllegalStateException("Wrong region");
+                    if (!world.isChunkLoaded(point.x(), point.z())) {
+                        if (chunk == null) advance(current, true);
+                        else finish("Stopped. Current chunk unloaded during cleanup.");
+                        return;
+                    }
+                    long now = System.nanoTime();
+                    long delay = lastRun == 0 ? 0 : now - lastRun;
+                    lastRun = now;
+                    if (delay > 150_000_000L) return;
+                    if (chunk == null) {
+                        chunk = world.getChunkAt(point.x(), point.z());
+                        entities = chunk.getEntities();
+                        tracker.advance(System.nanoTime());
+                        return;
+                    }
+                    long deadline = now + settings.budgetNanos();
+                    int before = entityIndex + blockIndex;
+                    scanEntities(deadline);
+                    scanBlocks(deadline);
+                    if (before != entityIndex + blockIndex) tracker.advance(System.nanoTime());
+                    progress(blockIndex);
+                    if (blockIndex == total && entityIndex == entities.length && outstanding.get() == 0)
+                        advance(current, false);
+                } catch (RuntimeException error) {
+                    fail(point, error);
+                }
+            }
+
+            void scanEntities(long deadline) {
+                for (int i = 0; i < settings.entityChecks() && entityIndex < entities.length
+                        && outstanding.get() < 32 && !stopped.get() && System.nanoTime() < deadline; i++) {
+                    Entity entity = entities[entityIndex++];
+                    if (entity instanceof Player || !settings.entities().contains(entity.getType())) continue;
+                    scheduleRemoval(entity);
+                }
+            }
+
+            void scheduleRemoval(Entity entity) {
+                outstanding.incrementAndGet();
+                AtomicBoolean released = new AtomicBoolean();
+                Runnable release = () -> { if (released.compareAndSet(false, true)) outstanding.decrementAndGet(); };
+                try {
+                    if (!entity.getScheduler().execute(NordRegenPlugin.this, () -> {
+                        try { removeIfPresent(entity); }
+                        catch (RuntimeException error) { fail(point, error); }
+                        finally { release.run(); }
+                    }, release, 1)) release.run();
+                } catch (RuntimeException error) {
+                    release.run();
+                    throw error;
+                }
+            }
+
+            void removeIfPresent(Entity entity) {
+                if (stopped.get() || !entity.isValid() || entity instanceof Player) return;
+                Location location = entity.getLocation();
+                if (world.equals(location.getWorld()) && (location.getBlockX() >> 4) == point.x()
+                        && (location.getBlockZ() >> 4) == point.z()
+                        && settings.entities().contains(entity.getType()) && !stopped.get()) {
+                    entity.remove();
+                    removedEntities.incrementAndGet();
+                }
+            }
+
+            void scanBlocks(long deadline) {
+                for (int i = 0; i < settings.blockChecks() && blockIndex < total
+                        && !stopped.get() && System.nanoTime() < deadline; i++) {
+                    int index = blockIndex++;
+                    var block = chunk.getBlock(index & 15, minY + (index >>> 8), (index >>> 4) & 15);
+                    if (!settings.blocks().contains(block.getType()) || stopped.get()) continue;
+                    if (block.getState() instanceof org.bukkit.block.Container container) {
+                        container.getSnapshotInventory().clear();
+                        if (!container.update(true, false)) throw new IllegalStateException("Could not clear container");
+                    }
+                    block.setType(Material.AIR, false);
+                    removedBlocks.incrementAndGet();
+                }
             }
         }
     }

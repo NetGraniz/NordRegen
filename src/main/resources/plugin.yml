@@ -4,13 +4,13 @@ main: dev.nordfjell.regen.NordRegenPlugin
 api-version: '26.2'
 folia-supported: true
 authors: [Nord Fjell]
-description: Paced destructive cleanup of one chunk without terrain generation.
+description: Paced destructive cleanup of a circular chunk area without terrain generation.
 commands:
   regenchunk:
-    description: Delete configured mechanisms and entities in your selected chunk.
+    description: Delete configured mechanisms and entities in the selected area.
     usage: /regenchunk [confirm|cancel]
     permission: nordregen.use
 permissions:
   nordregen.use:
-    description: Allows destructive cleanup of a selected chunk.
+    description: Allows destructive cleanup of the selected area.
     default: op

@@ -10,3 +10,6 @@ block-checks-per-tick: 256
 entity-checks-per-tick: 8
 budget-microseconds: 750
 confirmation-seconds: 45
+# Circular area in chunks. 0 = center only, 2 = 13 chunks, 4 = 49 chunks.
+# Skips unloaded chunks. Review the area before confirming.
+radius-chunks: 2
