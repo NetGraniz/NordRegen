@@ -4,7 +4,7 @@ Remove selected redstone devices, minecarts and armor stands from a circle of ch
 
 ## Install
 
-1. Build [NordRegen 2.0.3](BUILDING.md) or obtain its release JAR.
+1. Build [NordRegen 2.0.4](BUILDING.md) or obtain its release JAR.
 2. Stop your Paper or Folia server. Put the JAR in its `plugins` folder. Remove any older NordRegen JAR.
 3. Start it to create the settings files.
 
