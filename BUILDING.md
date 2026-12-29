@@ -21,3 +21,9 @@ Install the JAR on a stopped server, start it to create its default files, then
 configure your own server values. Do not publish installed config files or player
 stores. Existing configuration must be backed up and reviewed before updating.
 No deployment or server configuration change is performed by the build.
+
+## GitHub Actions
+
+Pushes to `main` and manual runs build and verify the project. Download the binaries and `SHA256SUMS.txt` from the Actions run for seven days.
+
+To publish, push a new tag `vX.Y.Z` matching the root `pom.xml` version. Only a tag push creates a GitHub Release, after the build and checksum verification succeed. Existing releases are never overwritten.
